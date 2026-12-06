@@ -1,0 +1,39 @@
+/* Signal Trader design tokens. Sumber kebenaran tunggal untuk warna, tipografi, jarak, bayangan, gerak.
+   Aturan: komponen HANYA boleh memakai variabel ini, tidak ada hex/px liar di komponen. */
+:root, [data-theme="dark"] {
+  --bg: #070A0F; --bg-raised: #0C1118; --surface: #111823; --surface-2: #17202D;
+  --border: #1F2A39; --border-strong: #2B3A4F;
+  --text: #E8EEF6; --text-2: #A3B1C2; --text-3: #6F8097;
+  --accent: #F5C451; --accent-soft: rgba(245,196,81,.12);
+  --up: #34D399; --up-soft: rgba(52,211,153,.12);
+  --down: #F87171; --down-soft: rgba(248,113,113,.12);
+  --info: #60A5FA; --info-soft: rgba(96,165,250,.12);
+  --warn: #FBBF24; --warn-soft: rgba(251,191,36,.12);
+  --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 8px 24px rgba(0,0,0,.35);
+  --glow: 0 0 0 1px var(--border-strong), 0 0 24px rgba(245,196,81,.10);
+  color-scheme: dark;
+}
+[data-theme="light"] {
+  --bg: #F4F6FA; --bg-raised: #FFFFFF; --surface: #FFFFFF; --surface-2: #EEF2F7;
+  --border: #DCE3EC; --border-strong: #C5D0DE;
+  --text: #0F1722; --text-2: #4A5A6E; --text-3: #7A8BA0;
+  --accent: #B7791F; --accent-soft: rgba(183,121,31,.10);
+  --up: #0F9F6E; --up-soft: rgba(15,159,110,.10);
+  --down: #D64545; --down-soft: rgba(214,69,69,.10);
+  --info: #2563EB; --info-soft: rgba(37,99,235,.10);
+  --warn: #B7791F; --warn-soft: rgba(183,121,31,.10);
+  --shadow: 0 1px 2px rgba(15,23,34,.06), 0 8px 24px rgba(15,23,34,.06);
+  --glow: 0 0 0 1px var(--border-strong);
+  color-scheme: light;
+}
+:root {
+  --font-ui: "Inter", system-ui, "Segoe UI", sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace; /* semua angka harga/P&L */
+  --text-xs: 12px; --text-sm: 13px; --text-md: 14px; --text-lg: 18px; --text-xl: 24px; --text-2xl: 32px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;   /* grid 4px */
+  --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-pill: 999px;
+  --ease: cubic-bezier(.2,.7,.2,1); --t-fast: 150ms; --t-med: 240ms;
+}
+body { font-family: var(--font-ui); background: var(--bg); color: var(--text); }
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

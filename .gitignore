@@ -1,0 +1,31 @@
+﻿# Secrets (NEVER commit)
+config/mt5_login.yaml
+config/mt5_login.*.yaml
+!config/mt5_login.template.yaml
+config/telegram.json
+config/telegram.yaml
+config/telegram.*.yaml
+*.secret.*
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Node/Next
+node_modules/
+.next/
+out/
+
+# Local runtime
+data/*.db
+data/*.db-*
+logs/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

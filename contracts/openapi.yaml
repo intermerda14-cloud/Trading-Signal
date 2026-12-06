@@ -1,0 +1,163 @@
+openapi: 3.1.0
+info:
+  title: Signal Trader API
+  version: 0.1.0
+  description: |
+    Kontrak API backend Signal Trader (MVP). Versi /api/v1.
+    Frontend tidak boleh berisi logika sinyal/risiko. Backend tidak peduli klien.
+    Strategi v1 (Plan A) saja. LLM opsional (OFF default).
+servers:
+  - url: http://127.0.0.1:8000
+    description: lokal
+paths:
+  /api/v1/health:
+    get:
+      summary: Health/status
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /api/v1/config:
+    get:
+      summary: Config (redacted, tanpa password/login)
+      responses:
+        '200':
+          description: OK
+  /api/v1/flags:
+    get:
+      summary: List feature flags
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Flag' }
+  /api/v1/flags/{key}:
+    get:
+      summary: Get flag
+      parameters:
+        - in: path
+          name: key
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '404': { description: Not found }
+    patch:
+      summary: Set flag (dependency rules enforced)
+      parameters:
+        - in: path
+          name: key
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { description: OK }
+        '409': { description: Conflict (locked dependency) }
+  /api/v1/signals:
+    get:
+      summary: List signals (terbaru dulu)
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, default: 50, maximum: 500 }
+      responses:
+        '200': { description: OK }
+  /api/v1/journal:
+    get:
+      summary: List journal trades
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, default: 100, maximum: 1000 }
+      responses:
+        '200': { description: OK }
+  /api/v1/mt5/account:
+    get:
+      summary: MT5 account info (safe, tanpa login)
+      responses:
+        '200': { description: OK }
+        '503': { description: MT5 tidak terhubung }
+  /api/v1/mt5/symbols:
+    get:
+      summary: Cari simbol MT5
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string, default: XAU }
+      responses:
+        '200': { description: OK }
+  /api/v1/mt5/bars:
+    get:
+      summary: Fetch bars (closed bars) dari MT5
+      parameters:
+        - in: query
+          name: timeframe
+          schema: { type: string, enum: [M1, M5, M15, M30, H1, H4, D1], default: M5 }
+        - in: query
+          name: n
+          schema: { type: integer, default: 200, maximum: 5000 }
+      responses:
+        '200': { description: OK }
+  /api/v1/strategy/v1/snapshot:
+    get:
+      summary: Snapshot sinyal v1 (Plan A) dari bar MT5 closed (read-only)
+      responses:
+        '200': { description: OK }
+        '503': { description: MT5/strategy error }
+  /api/v1/strategy/v1/backtest:
+    get:
+      summary: Backtest cepat v1 pada N bar M15 terakhir (read-only)
+      parameters:
+        - in: query
+          name: bars
+          schema: { type: integer, default: 1000, minimum: 400, maximum: 3000 }
+      responses:
+        '200': { description: OK }
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        status: { type: string }
+        version: { type: string }
+        mt5_connected: { type: [boolean, "null"] }
+        mode: { type: string }
+    Flag:
+      type: object
+      properties:
+        key: { type: string }
+        enabled: { type: boolean }
+        description: { type: string }
+        locked: { type: boolean }
+    Signal:
+      type: object
+      description: >
+        Sinyal v1 = pending limit order. Tanpa skor 0-100, tanpa klaim probabilitas.
+      properties:
+        id: { type: [integer, "null"] }
+        ts_utc: { type: string }
+        symbol: { type: string }
+        strategy: { type: string, example: v1 }
+        direction: { type: string, enum: [BUY_LIMIT, SELL_LIMIT] }
+        entry: { type: number }
+        sl: { type: number }
+        tp1: { type: number }
+        rr_net: { type: [number, "null"] }
+        spread_tier: { type: [string, "null"] }
+        reason: { type: object }
+        status: { type: string }
+        mode: { type: string }

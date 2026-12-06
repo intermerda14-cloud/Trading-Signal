@@ -1,0 +1,28 @@
+﻿# MT5 Login (Vantage) - ISI LALU SIMPAN
+# Aplikasi baca file ini; kredensial nyata nanti dipindah ke Windows Credential Manager (M1).
+# JANGAN commit file ini (sudah di-ignore).
+
+mt5:
+  # Contoh server Vantage: VantageInternational-Demo / VantageInternational-Live
+  server: "ISI_SERVER_VANTAGE"        # contoh: VantageInternational-Demo
+  login: 0                            # nomor akun (angka), contoh: 12345678
+  password: "ISI_PASSWORD"            # password trading / investor
+  mode: "investor"                    # investor = baca saja (default). trading = izinkan eksekusi (butuh demo & risk manager)
+
+  # Path terminal MT5 Vantage. Kosongkan jika auto-detect.
+  # Contoh: "C:/Program Files/Vantage International MT5/terminal64.exe"
+  terminal_path: ""
+
+  # Simbol XAUUSD di Vantage (cek di Market Watch; bisa XAUUSD, XAUUSDm, dll)
+  symbol: "XAUUSD"
+
+risk:
+  risk_per_trade_pct: 0.20            # default PRD. 0.25% = batas atas tanpa peringatan
+  max_daily_loss_pct: 2.0
+  max_weekly_loss_pct: 5.0
+  max_open_positions: 1
+  max_effective_risk_pct: 0.5         # tolak jika min-lot bikin risiko efektif > ini
+
+app:
+  timezone_display: "Asia/Jakarta"    # tampilan saja; hitung tetap UTC
+  mode: "shadow"                      # shadow | signal | demo-exec
