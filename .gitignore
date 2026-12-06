@@ -21,10 +21,14 @@ node_modules/
 out/
 
 # Local runtime
+backend/data/*.db
+backend/data/*.db-*
 data/*.db
 data/*.db-*
 logs/
 *.log
+docs/full_parity_run.log
+docs/full_parity_run.err
 
 # OS
 .DS_Store
