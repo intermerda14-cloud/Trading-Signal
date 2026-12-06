@@ -359,16 +359,13 @@ def risk_assess(request: Request, balance: float = 3000.0):
 
 
 @router.post("/shadow/run-once")
-def shadow_run_once(request: Request, balance: float = 3000.0, open_positions: int = 0, daily_loss_pct: float = 0.0, weekly_loss_pct: float = 0.0):
+def shadow_run_once(request: Request, balance: float = 3000.0):
     """Read-only: snapshot + risk assess + journal record. NO execution."""
     s = _settings(request)
-    if s.app.mode not in ("shadow", "demo", "paper", "investor", "backtest"):
-        # still no execution; but be explicit
-        pass
     if registry.get("auto_execution").enabled:
         # hard safety: this endpoint never executes
         pass
-    result = risk_assess(request, balance=balance, open_positions=open_positions, daily_loss_pct=daily_loss_pct, weekly_loss_pct=weekly_loss_pct)
+    result = risk_assess(request, balance=balance)
     result["mode"] = s.app.mode
     result["executed"] = False
     result["ts_utc"] = datetime.now(timezone.utc).isoformat()
