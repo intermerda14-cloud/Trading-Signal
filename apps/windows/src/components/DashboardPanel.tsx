@@ -23,7 +23,7 @@ import {
 import { money, num, pct, trendClass, utc } from "@/lib/format";
 import CandleChart from "@/components/CandleChart";
 import { overlaysFromSnapshot, liquidityZones } from "@/components/ChartPanel";
-const TF_SEC: Record<string, number> = { M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400 };
+const TF_SEC: Record<string, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400 };
 function fmtCountdown(sec: number): string {
   if (sec < 0) sec = 0;
   const h = Math.floor(sec / 3600);
@@ -62,11 +62,15 @@ type TableRow = {
   key: string;
   ts: number;
   time: string;
+  trigger: string;
+  ageMin: number | null;
+  source: string;
   dir: string;
   entry: number | null;
   status: string;
   statusCls: string;
   result: number | null;
+  reason: string;
 };
 
 export default function DashboardPanel({
@@ -93,6 +97,7 @@ export default function DashboardPanel({
   const [trades, setTrades] = useState<Trade[]>([]);
   const [flags, setFlags] = useState<Flag[]>([]);
   const [news, setNews] = useState<NewsUpcoming | null>(null);
+  const [newsDecision, setNewsDecision] = useState<any>(null);
   const [liq, setLiq] = useState<Liquidity | null>(null);
   const [showLiq, setShowLiq] = useState(true);
   const [tf, setTf] = useState("M15");
@@ -107,17 +112,18 @@ export default function DashboardPanel({
       getJSON<Account>("/mt5/account"),
       getJSON<SymbolInfo>("/mt5/symbol"),
       getJSON<RiskState>("/risk/status"),
-      getJSON<PnL>("/risk/pnl?balance=3000"),
+      getJSON<PnL>("/risk/pnl").catch(() => ({ balance: 0, daily_pnl: 0, weekly_pnl: 0, daily_loss_pct: 0, weekly_loss_pct: 0 } as PnL)),
       getJSON<JournalStats>("/journal/stats"),
       getJSON<Snapshot>("/strategy/v1/snapshot"),
       getJSON<{ bars: Bar[] }>(`/mt5/bars${qs({ timeframe: tf, n: 160 })}`),
       getJSON<JournalSignal[]>("/signals?limit=20"),
       getJSON<Trade[]>("/journal?limit=20"),
       getJSON<Flag[]>("/flags"),
-      getJSON<NewsUpcoming>("/news/upcoming?limit=4"),
+      getJSON<NewsUpcoming>("/news/upcoming?limit=8&xauusd_only=true&impact=high"),
       getJSON<Liquidity>(`/market/liquidity${qs({ timeframe: tf, n: 300 })}`),
+      getJSON<any>("/news/decision"),
     ]);
-    const [a, s, r, p, st, sn, b, sg, tr, fl, nw, ld] = results;
+    const [a, s, r, p, st, sn, b, sg, tr, fl, nw, ld, nd] = results;
     if (a.status === "fulfilled") setAccount(a.value);
     if (s.status === "fulfilled") setSymbol(s.value);
     if (r.status === "fulfilled") setRisk(r.value);
@@ -129,6 +135,7 @@ export default function DashboardPanel({
     if (tr.status === "fulfilled") setTrades(tr.value ?? []);
     if (fl.status === "fulfilled") setFlags(fl.value ?? []);
     if (nw.status === "fulfilled") setNews(nw.value);
+    if (nd.status === "fulfilled") setNewsDecision(nd.value);
     setLiq(ld.status === "fulfilled" ? ld.value : null);
     const failed = results.find((x) => x.status === "rejected") as PromiseRejectedResult | undefined;
     if (failed) setErr(String(failed.reason?.message ?? failed.reason));
@@ -139,11 +146,12 @@ export default function DashboardPanel({
   }, [load, refreshKey]);
 
   useEffect(() => {
+    const ms = tf === "M1" ? 5000 : 15000;
     const t = setInterval(() => {
       void load();
-    }, 30000);
+    }, ms);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, tf]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -199,23 +207,53 @@ export default function DashboardPanel({
       : 0;
 
   const rows = useMemo<TableRow[]>(() => {
+    const parseTs = (v: unknown): number => {
+      if (v === null || v === undefined || v === "") return 0;
+      if (typeof v === "number") return v > 1e12 ? v : v * 1000;
+      const s = String(v).trim();
+      if (!s) return 0;
+      const asNum = Number(s);
+      if (Number.isFinite(asNum) && asNum > 0) return asNum > 1e12 ? asNum : asNum * 1000;
+      const d = Date.parse(s);
+      return Number.isFinite(d) ? d : 0;
+    };
+    const fmtTs = (v: unknown): string => {
+      const ms = parseTs(v);
+      if (!ms) return "-";
+      return new Date(ms).toISOString().replace("T", " ").slice(5, 16);
+    };
+    const parseReason = (raw: unknown): any => {
+      if (!raw) return {};
+      if (typeof raw === "object") return raw as any;
+      try { return JSON.parse(String(raw)); } catch { return {}; }
+    };
+
     const fromSignals: TableRow[] = signals.map((s) => {
-      const ts = Number(s.ts_utc) * 1000;
+      const ts = parseTs(s.ts_utc);
+      const reason = parseReason((s as any).reason_json);
+      const triggerRaw = reason?.trigger_waktu ?? reason?.trigger_time ?? reason?.risk?.signal?.trigger_waktu ?? null;
+      const triggerMs = parseTs(triggerRaw);
+      const ageMin = triggerMs ? Math.max(0, Math.round((Date.now() - triggerMs) / 60000)) : (ts ? Math.max(0, Math.round((Date.now() - ts) / 60000)) : null);
+      const reasonText = reason?.reject_reason || reason?.decision || reason?.reason || (s.status || "");
       const b = statusBadge(s.status);
       return {
         key: `s${s.id}`,
-        ts: Number.isFinite(ts) ? ts : 0,
-        time: Number.isFinite(ts) ? utc(Number(s.ts_utc)).slice(5, 16) : "-",
+        ts,
+        time: fmtTs(s.ts_utc),
+        trigger: triggerMs ? fmtTs(triggerRaw) : "-",
+        ageMin,
+        source: "signal",
         dir: dirOf(s.direction),
         entry: s.entry,
         status: b.label,
         statusCls: b.cls,
         result: null,
+        reason: String(reasonText || "-").slice(0, 80),
       };
     });
     const fromTrades: TableRow[] = trades.map((t) => {
       const raw = t.closed_at_utc ?? t.opened_at_utc;
-      const ts = raw ? Date.parse(raw) : 0;
+      const ts = parseTs(raw);
       const r = t.r_multiple === null ? null : Number(t.r_multiple);
       const b =
         r === null
@@ -227,13 +265,17 @@ export default function DashboardPanel({
               : { label: "BE", cls: "b-warn" };
       return {
         key: `t${t.id}`,
-        ts: Number.isFinite(ts) ? ts : 0,
-        time: raw ? raw.replace("T", " ").slice(5, 16) : "-",
+        ts,
+        time: fmtTs(raw),
+        trigger: "-",
+        ageMin: ts ? Math.max(0, Math.round((Date.now() - ts) / 60000)) : null,
+        source: t.label ? `trade:${t.label}` : "trade",
         dir: dirOf(t.direction),
         entry: t.entry,
         status: b.label,
         statusCls: b.cls,
         result: r,
+        reason: t.notes || t.strategy || "-",
       };
     });
     return [...fromTrades, ...fromSignals].sort((x, y) => y.ts - x.ts).slice(0, 12);
@@ -284,7 +326,7 @@ export default function DashboardPanel({
             {sc?.symbol ?? symbol?.name ?? cfg?.mt5?.symbol ?? "XAUUSD"} - {tf}
           </span>
           <div className="row">
-            {["M5", "M15", "H1", "H4"].map((t) => (
+            {["M1", "M5", "M15", "H1", "H4"].map((t) => (
               <button key={t} className={`btn small ${t === tf ? "primary" : ""}`} onClick={() => setTf(t)}>
                 {t}
               </button>
@@ -360,26 +402,41 @@ export default function DashboardPanel({
 
         <section className="card">
           <div className="hd">
-            <span>News berikutnya</span>
-            <span className={`badge ${news?.events?.length ? "b-warn" : "b-info"}`}>
-              {news?.events?.length ? "Dampak tinggi" : "Info"}
-            </span>
+            <span>News / Lane</span>
+            {(() => {
+              const ln = (typeof (newsDecision as any)?.lane === "string" ? (newsDecision as any).lane : (newsDecision?.lane as any)?.lane) || (newsDecision?.lane_state as any)?.lane || "DAILY";
+              const blocked = !!newsDecision?.daily_blocked || !!(newsDecision?.lane_state as any)?.daily_blocked;
+              const cls = ln === "PRE_NEWS" || ln === "AFTER_NEWS" || ln === "NO_TRADE_NEWS_WINDOW" ? "b-warn" : "b-info";
+              return <span className={`badge ${cls}`}>{blocked ? `BLOK DAILY (${ln})` : ln}</span>;
+            })()}
           </div>
+          <div className="small" style={{ lineHeight: 1.7, marginBottom: 8 }}>
+            <div><span className="muted">Decision: </span><b>{newsDecision?.decision ?? "-"}</b></div>
+            <div><span className="muted">Plan: </span>{newsDecision?.planned_direction ?? "-"}</div>
+            {newsDecision?.gate_reasons?.length ? (
+              <div className="muted" style={{ marginTop: 4 }}>
+                {newsDecision.gate_reasons.map((g: string, i: number) => <div key={i}>- {g}</div>)}
+              </div>
+            ) : null}
+          </div>
+          <div className="hd" style={{ marginTop: 4 }}><span className="small muted">Event berikutnya</span><span className="small muted">{news?.source ?? "-"}</span></div>
           {news?.events?.length ? (
             news.events.slice(0, 3).map((ev) => {
               const left = Math.max(0, Math.floor((Date.parse(ev.time_utc) - now) / 1000));
               return (
                 <div className="lrow" key={`${ev.title}-${ev.time_utc}`}>
-                  <span>{ev.title}</span>
+                  <span>{ev.title}{ev.actual ? ` (A:${ev.actual})` : ev.forecast ? ` (F:${ev.forecast})` : ""}</span>
                   <span className="num muted">{hms(left)}</span>
                 </div>
               );
             })
           ) : (
             <div className="small muted" style={{ lineHeight: 1.6 }}>
-              {news && !news.enabled
-                ? "Kalender berita nonaktif (flag news_calendar OFF)."
-                : "Belum ada event high-impact terjadwal."}
+              {news && !news.enabled ? "Kalender berita nonaktif (flag news_calendar OFF)." : "Belum ada event high-impact terjadwal."}
+        <div className="small muted" style={{ marginTop: 4 }}>
+          Hanya event high-impact USD (FOMC/CPI/NFP) yang ditampilkan. Event pair lain hanya
+          berpengaruh tidak langsung ke XAUUSD/BTCUSD lewat USD/DXY.
+        </div>
               {sc?.news_status ? ` ${sc.news_status}` : ""}
             </div>
           )}
@@ -436,35 +493,39 @@ export default function DashboardPanel({
       <section className="card col12">
         <div className="hd">
           <span>Sinyal dan posisi terakhir</span>
-          <span className="small muted">{todayRows.length ? "Hari ini" : "Terakhir (hari ini kosong)"}</span>
+          <span className="small muted">{todayRows.length ? "Hari ini" : "Terakhir (hari ini kosong)"} · gabungan sinyal + jurnal</span>
         </div>
         <div className="scroll">
           <table>
             <thead>
               <tr>
-                <th>Waktu</th><th>Arah</th><th className="num">Entry</th><th>Status</th><th className="num">Hasil</th>
+                <th>Waktu catat (UTC)</th><th>Trigger</th><th>Umur</th><th>Sumber</th><th>Arah</th><th className="num">Entry</th><th>Status</th><th>Alasan</th><th className="num">Hasil</th>
               </tr>
             </thead>
             <tbody>
               {shownRows.map((r) => (
                 <tr key={r.key}>
                   <td className="num small">{r.time}</td>
+                  <td className="num small">{r.trigger}</td>
+                  <td className="num small">{r.ageMin === null ? "-" : `${r.ageMin}m`}</td>
+                  <td className="small muted">{r.source}</td>
                   <td><span className={`badge ${r.dir === "BUY" ? "b-up" : r.dir === "SELL" ? "b-down" : "b-info"}`}>{r.dir}</span></td>
                   <td className="num">{r.entry === null ? "-" : num(r.entry, 2)}</td>
                   <td><span className={`badge ${r.statusCls}`}>{r.status}</span></td>
+                  <td className="small muted" title={r.reason}>{r.reason}</td>
                   <td className={`num ${r.result === null ? "muted" : r.result > 0 ? "good" : r.result < 0 ? "bad" : "muted"}`}>
                     {r.result === null ? "-" : `${r.result > 0 ? "+" : ""}${num(r.result, 2)} R`}
                   </td>
                 </tr>
               ))}
               {shownRows.length === 0 && (
-                <tr><td colSpan={5} className="muted small">Belum ada sinyal/trade. Buka tab Sinyal lalu catat shadow.</td></tr>
+                <tr><td colSpan={9} className="muted small">Belum ada sinyal/trade. Buka tab Sinyal lalu catat shadow.</td></tr>
               )}
             </tbody>
           </table>
         </div>
         <div className="small muted" style={{ marginTop: 10 }}>
-          MT5 {health?.mt5_connected ? "terhubung" : "tidak"} - server {account?.server ?? cfg?.mt5?.server ?? "-"} - spread {symbol ? `${num(symbol.spread, 0)} pts` : "-"} - risk {num(cfg?.risk?.risk_per_trade_pct, 2)}%/trade.
+          MT5 {health?.mt5_connected ? "terhubung" : "tidak"} - server {account?.server ?? cfg?.mt5?.server ?? "-"} - spread {symbol ? `${num(symbol.spread, 0)} pts` : "-"} - risk {num(cfg?.risk?.risk_per_trade_pct, 2)}%/trade. Trigger snapshot: {sc?.trigger_waktu ? utc(sc.trigger_waktu) : "-"} ({sc?.signal_status ?? "-"}).
         </div>
       </section>
     </>

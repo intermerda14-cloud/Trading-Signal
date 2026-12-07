@@ -16,16 +16,30 @@ def _frames_from_mt5(cfg, *, need: dict[str, int]) -> dict[str, list[dict]]:
     return out
 
 
+def _news_warning_for_settings(settings: Settings) -> str | None:
+    try:
+        from app.feature_flags import registry
+        if not registry.get("news_calendar").enabled:
+            return None
+        from app.services.news_service import active_xauusd_news_warning
+        w = active_xauusd_news_warning()
+        return (w or {}).get("warning")
+    except Exception:
+        return None
+
+
 def v1_snapshot(settings: Settings) -> dict[str, Any]:
     plugin = get_plugin()
     spread = 0.0775
     need = {"M15": 300, "M5": 400, "H1": 300, "H4": 300}
     frames = _frames_from_mt5(settings.mt5, need=need)
+    news_warning = _news_warning_for_settings(settings)
     snap = plugin.snapshot(frames, config={
         "symbol": settings.mt5.symbol,
         "spread": spread,
         "signal_timeframe": "M15",
         "history": 250,
+        "news_warning": news_warning,
     })
     # attach safe meta
     snap["meta"] = {
@@ -36,6 +50,7 @@ def v1_snapshot(settings: Settings) -> dict[str, Any]:
         "strategy": plugin.name,
         "version": plugin.version,
         "doc": "docs/DOKUMENTASI_STRATEGI_V1_ECN.md",
+        "news_warning": news_warning,
     }
     return snap
 

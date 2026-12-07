@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import logging
 from typing import Any
@@ -10,103 +10,168 @@ from app.services.journal_service import list_trades
 
 logger = logging.getLogger(__name__)
 
-
-WHITELIST_IDS: set[int] = {
-    # PRD: whitelist dari config. Hardcode MVP; nanti baca dari YAML/env.
-    # Format: Telegram user ID (integer). Grup chat ID juga bisa (negatif).
-    # Contoh: 123456789, -1005973313793
-    -1005973313793,  # grup chat ID dari telegram.json
-}
+# Commands that mutate/control runtime. Admin-user only.
+CONTROL_CMDS = {"/killswitch", "/pause", "/resume"}
+# Read-only commands allowed in whitelisted group chats / ask users.
+READ_CMDS = {"/status", "/signal", "/posisi", "/news", "/help", "/start", "/id"}
+ASK_CMDS = {"/ask"}
 
 
-def is_authorized(user_id: int | None, chat_id: int | None) -> bool:
-    """Check apakah user/chat boleh kontrol. user_id=None untuk grup chat tanpa user."""
-    if user_id and user_id in WHITELIST_IDS:
-        return True
-    if chat_id and chat_id in WHITELIST_IDS:
-        return True
+def _cfg() -> dict[str, Any]:
+    try:
+        from app.services.telegram_bot import load_config
+        return load_config() or {}
+    except Exception:
+        return {}
+
+
+def is_authorized(user_id: int | None, chat_id: int | None, *, command: str = "") -> bool:
+    """Authz by command class.
+    - control commands: admin_user_ids only (must be a user id).
+    - /ask: admin or ask_user_ids (user id) or allowed from configured group? spec: group read+/ask only.
+    - read commands: admin users OR messages from whitelisted group_chat_ids.
+    Reject normal group members for control.
+    """
+    cfg = _cfg()
+    admins = {int(x) for x in (cfg.get("admin_user_ids") or [])}
+    groups = {int(x) for x in (cfg.get("group_chat_ids") or [])}
+    ask_users = {int(x) for x in (cfg.get("ask_user_ids") or [])}
+    uid = int(user_id) if user_id is not None else None
+    cid = int(chat_id) if chat_id is not None else None
+    cmd = (command or "").lower().split("@", 1)[0]
+
+    if cmd in CONTROL_CMDS:
+        return uid is not None and uid in admins
+
+    if cmd in ASK_CMDS:
+        if uid is not None and (uid in admins or uid in ask_users):
+            return True
+        # allow /ask in whitelisted group (group chat id match) but still a chat-level allow, not control
+        return cid is not None and cid in groups
+
+    if cmd in READ_CMDS or cmd == "":
+        if uid is not None and uid in admins:
+            return True
+        return cid is not None and cid in groups
+
+    # unknown command: deny by default
     return False
 
 
-def handle_command(cmd: str, args: list[str], settings: Settings, user_id: int | None, chat_id: int | None) -> str:
-    """Process command /status /posisi /laporan /pause /resume /killswitch. Return reply text."""
-    if not is_authorized(user_id, chat_id):
-        return "⛔ Unauthorized. Command diabaikan."
+def _ask_llm_safe(question: str, settings: Settings) -> str:
+    try:
+        from app.feature_flags import registry
+        if not registry.get("llm_layer").enabled:
+            return "LLM OFF (flag llm_layer mati). Nyalakan di Settings kalau mau tanya bebas."
+        from app.services.llm_service import ask_llm, build_llm_context
+        ctx = build_llm_context(settings, extra={"source": "telegram"})
+        out = ask_llm(question, settings, ctx)
+        if out.get("ok"):
+            return str(out.get("text") or "").strip()[:3500]
+        return f"LLM error: {out.get('reason', 'unknown')}. Cek config/Omniroute."
+    except Exception as e:
+        return f"LLM error: {type(e).__name__}"
 
-    cmd_lower = cmd.lower()
 
-    if cmd_lower == "/status":
+def handle_command(command: str, args: list[str], settings: Settings, user_id: int | None = None, chat_id: int | None = None) -> str | None:
+    cmd = (command or "").lower().split("@", 1)[0]
+    if not is_authorized(user_id, chat_id, command=cmd):
+        # do not leak command surface
+        return None
+
+    if cmd == "/status":
         ks = ks_get()
+        return f"STATUS: mode={settings.app.mode} profile={settings.profile} kill_switch={'ON' if ks.active else 'OFF'}"
+
+    if cmd == "/help":
+        return "Commands: /status /signal /posisi /news /ask <pertanyaan> | admin: /killswitch on|off /pause /resume"
+
+    if cmd == "/id":
+        return f"user_id={user_id} chat_id={chat_id}"
+
+    if cmd == "/killswitch":
+        if not args:
+            return "Usage: /killswitch on|off"
+        action = args[0].lower()
+        if action == "on":
+            ks_on("manual telegram", by=f"tg:{user_id}")
+            return "Kill switch: ON (demo execution blocked)"
+        elif action == "off":
+            ks_off(by=f"tg:{user_id}")
+            return "Kill switch: OFF"
+        return "Usage: /killswitch on|off"
+
+    if cmd == "/pause":
         try:
-            mt5 = MT5Connector(settings.mt5)
-            acc = mt5.account_info()
-            connected = acc.get("connected", False)
-            balance = acc.get("balance", 0)
-            equity = acc.get("equity", 0)
-            server = acc.get("server", "unknown")
-        except Exception:
-            connected = False
-            balance = equity = 0
-            server = "error"
-        return f"""📊 *Status*
+            from app.feature_flags import registry
+            registry.set("auto_execution", False)
+            return "Auto-execution: PAUSED (OFF)"
+        except Exception as e:
+            return f"Pause error: {type(e).__name__}"
 
-Mode: `{settings.app.mode}`
-MT5: `{server}` {'✅' if connected else '❌'}
-Balance: `${balance:.2f}`
-Equity: `${equity:.2f}`
+    if cmd == "/resume":
+        try:
+            from app.feature_flags import registry
+            # do not auto-enable execution blindly in non-demo; only toggle flag
+            if str(getattr(settings.app, "mode", "")) == "real":
+                return "Ditolak: mode real."
+            registry.set("auto_execution", True)
+            return "Auto-execution: ON (tetap butuh risk gate + demo mode)"
+        except Exception as e:
+            return f"Resume error: {type(e).__name__}"
 
-Kill switch: {'🔴 AKTIF' if ks.active else '🟢 NONAKTIF'}
-Reason: {ks.reason or '-'}
-"""
+    if cmd == "/signal":
+        from app.services.strategy_service import v1_snapshot
+        snap = v1_snapshot(settings)
+        sc = snap.get("scenario", {})
+        st = sc.get("signal_status", "NO_SIGNAL")
+        entry = sc.get("plan_a", {}).get("entry")
+        sl = sc.get("plan_a", {}).get("sl")
+        tp = sc.get("plan_a", {}).get("tp1")
+        direction = "BUY" if "LONG" in st else "SELL" if "SHORT" in st else "-"
+        return f"SIGNAL: {st} | {direction} entry={entry} sl={sl} tp1={tp} | trend={sc.get('trend')}"
 
-    elif cmd_lower == "/posisi":
-        # TODO: list open positions dari MT5 atau jurnal
-        return "📋 *Posisi terbuka*\n\nBelum ada posisi. (MVP: query MT5 positions_get belum diimplementasi)"
+    if cmd == "/posisi":
+        try:
+            c = MT5Connector(settings.mt5)
+            positions = c.positions_safe(settings.mt5.symbol)
+            if not positions:
+                return "POSISI: kosong"
+            lines = [f"POSISI ({len(positions)}):"]
+            for p in positions[:10]:
+                lines.append(f"- ticket={p.get('ticket')} {p.get('symbol')} vol={p.get('volume')} pnl={p.get('profit')}")
+            return "\n".join(lines)
+        except Exception as e:
+            return f"POSISI error: {type(e).__name__}: {e}"
 
-    elif cmd_lower == "/laporan":
-        # compute stats inline (endpoint /api/v1/journal/stats does this; reuse logic)
-        trades = list_trades(10000)
-        closed = [t for t in trades if t.get("r_multiple") is not None or t.get("pnl") is not None]
-        wins = [t for t in closed if (t.get("r_multiple") or 0) > 0 or (t.get("pnl") or 0) > 0]
-        losses = [t for t in closed if (t.get("r_multiple") or 0) <= 0 and (t.get("pnl") or 0) <= 0]
-        net_r = sum(float(t.get("r_multiple") or 0) for t in closed)
-        gross_win = sum(float(t.get("r_multiple") or 0) for t in closed if (t.get("r_multiple") or 0) > 0)
-        gross_loss = abs(sum(float(t.get("r_multiple") or 0) for t in closed if (t.get("r_multiple") or 0) < 0))
-        pf = (gross_win / gross_loss) if gross_loss > 0 else None
-        wr = round(100 * len(wins) / len(closed), 2) if closed else 0.0
-        exp = round(net_r / len(closed), 4) if closed else 0.0
-        return f"""📈 *Laporan Jurnal*
+    if cmd == "/news":
+        try:
+            from app.feature_flags import registry
+            from app.services.news_service import pre_news_decision
+            if not registry.get('news_calendar').enabled:
+                return "NEWS: flag news_calendar OFF"
+            d = pre_news_decision()
+            ev = d.get('event') or {}
+            return f"NEWS: decision={d.get('decision')} lane={((d.get('lane') or {}).get('lane') if isinstance(d.get('lane'),dict) else d.get('lane'))} dir={d.get('planned_direction')} ev={ev.get('title','-')} t={ev.get('minutes_until','-')}m"
+        except Exception as e:
+            return f"NEWS error: {type(e).__name__}: {e}"
 
-Trade closed: {len(closed)}
-Wins / Losses: {len(wins)} / {len(losses)}
-Win rate: {wr:.1f}%
-Net R: {net_r:.2f}
-Profit factor: {pf:.2f if pf else '-'}
-Expectancy: {exp:.3f}R
-"""
+    if cmd == "/ask":
+        if not args:
+            return "Usage: /ask <pertanyaan>"
+        question = " ".join(args).strip()
+        if len(question) > 600:
+            question = question[:600]
+        return _ask_llm_safe(question, settings)
 
-    elif cmd_lower == "/pause":
-        # pause = kill switch ON
-        if ks_get().active:
-            return "⚠️ Kill switch sudah aktif."
-        ks_on(reason="manual pause via Telegram", triggered_by="telegram")
-        return "⏸ *Paused*. Kill switch aktif. Sinyal baru diblokir."
+    # plain text (no command): treat as ask only for authorized ask users/groups
+    if not cmd.startswith('/'):
+        # only answer if it's from an allowed ask context and not empty noise
+        if not is_authorized(user_id, chat_id, command='/ask'):
+            return None
+        question = (command or '').strip()
+        if len(question) < 3:
+            return None
+        return _ask_llm_safe(question[:600], settings)
 
-    elif cmd_lower == "/resume":
-        if not ks_get().active:
-            return "⚠️ Kill switch sudah nonaktif."
-        ks_off()
-        return "▶️ *Resumed*. Kill switch nonaktif. Sinyal bisa jalan."
-
-    elif cmd_lower == "/killswitch":
-        # toggle
-        ks = ks_get()
-        if ks.active:
-            ks_off()
-            return "🟢 Kill switch *nonaktif*."
-        else:
-            ks_on(reason="manual via Telegram /killswitch", triggered_by="telegram")
-            return "🔴 Kill switch *aktif*. Sinyal diblokir."
-
-    else:
-        return f"❓ Command tidak dikenal: `{cmd}`\n\nCommand tersedia:\n/status /posisi /laporan /pause /resume /killswitch"
+    return "Command tidak dikenal. Coba /help"

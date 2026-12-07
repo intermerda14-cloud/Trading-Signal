@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bar, Config, Health, RiskState, getJSON, qs } from "@/lib/api";
+import { Bar, Config, Health, RiskState, SymbolInfo, getJSON, qs } from "@/lib/api";
 import { num } from "@/lib/format";
 import DashboardPanel from "@/components/DashboardPanel";
 import SignalsPanel from "@/components/SignalsPanel";
@@ -26,6 +26,7 @@ export default function Page() {
   const [health, setHealth] = useState<Health | null>(null);
   const [cfg, setCfg] = useState<Config | null>(null);
   const [bars, setBars] = useState<Bar[]>([]);
+  const [tick, setTick] = useState<SymbolInfo | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [bootError, setBootError] = useState<string | null>(null);
   const [session, setSession] = useState<string | null>(null);
@@ -57,16 +58,18 @@ export default function Page() {
 
   const loadShell = useCallback(async () => {
     setBootError(null);
-    const [h, c, b, r] = await Promise.allSettled([
+    const [h, c, b, r, t] = await Promise.allSettled([
       getJSON<Health>("/health"),
       getJSON<Config>("/config"),
       getJSON<{ bars: Bar[] }>(`/mt5/bars${qs({ timeframe: "M15", n: 2 })}`),
       getJSON<RiskState>("/risk/status"),
+      getJSON<SymbolInfo>("/mt5/symbol"),
     ]);
     setHealth(h.status === "fulfilled" ? h.value : null);
     if (c.status === "fulfilled") setCfg(c.value);
     else setBootError(String(h.status === "rejected" ? h.reason?.message : (c.reason as Error)?.message ?? c.reason));
     setBars(b.status === "fulfilled" ? b.value.bars ?? [] : []);
+    if (t.status === "fulfilled") setTick(t.value);
     setSession(r.status === "fulfilled" ? r.value.session?.name ?? null : null);
     setSessionBlocked(r.status === "fulfilled" ? Boolean(r.value.session?.blocked) : false);
   }, []);
@@ -74,6 +77,13 @@ export default function Page() {
   useEffect(() => {
     void loadShell();
   }, [loadShell]);
+
+  useEffect(() => {
+    const t = setInterval(() => {
+      void getJSON<SymbolInfo>("/mt5/symbol").then(setTick).catch(() => {});
+    }, 5000);
+    return () => clearInterval(t);
+  }, []);
 
   const refreshAll = useCallback(() => {
     void loadShell();
@@ -84,7 +94,9 @@ export default function Page() {
   const symbol = cfg?.mt5?.symbol || "XAUUSD.pc";
   const mode = cfg?.app?.mode || "shadow";
   const isLive = String(server).toLowerCase().includes("live");
-  const last = bars.length ? bars[bars.length - 1].close : null;
+  const profileLabel = cfg?.profile_label || cfg?.active_profile || cfg?.profile || "-";
+  const isDemo = String(cfg?.active_profile || cfg?.profile || "").includes("demo") || /demo|trial/i.test(String(server));
+  const last = tick?.bid || (bars.length ? bars[bars.length - 1].close : null);
   const prev = bars.length > 1 ? bars[bars.length - 2].close : null;
   const chg = last !== null && prev ? ((last - prev) / prev) * 100 : null;
 
@@ -161,9 +173,12 @@ export default function Page() {
           <strong className="sym">{symbol}</strong>
           <span className="price">{last !== null ? num(last, 2) : "-"}</span>
           {chg !== null && <span className={`num ${chg >= 0 ? "good" : "bad"}`}>{chg >= 0 ? "+" : ""}{chg.toFixed(2)}%</span>}
+          {tick?.bid && tick?.ask ? <span className="small muted">bid {num(tick.bid,2)} / ask {num(tick.ask,2)}</span> : null}
           <div className="pills">
             <span className={`pill ${health?.mt5_connected ? "ok" : "warn"}`}>MT5 {health?.mt5_connected ? "terhubung" : "tidak"}</span>
+            <span className={`pill ${isDemo ? "warn" : ""}`}>Profil {profileLabel}</span>
             <span className={`pill ${mode === "shadow" ? "" : "warn"}`}>Mode {mode}</span>
+            <span className="pill">{symbol}</span>
             {session && <span className={`pill ${sessionBlocked ? "warn" : ""}`}>Sesi {session}</span>}
             <span className={`pill ${isLive ? "bad" : ""}`}>{server}{isLive ? " (LIVE)" : ""}</span>
             <span className={`pill ${health ? "ok" : "bad"}`}>API {health ? "online" : "offline"}</span>
@@ -192,7 +207,7 @@ export default function Page() {
         {tab === "signals" && <SignalsPanel refreshKey={refreshKey} />}
         {tab === "chart" && <ChartPanel refreshKey={refreshKey} />}
         {tab === "journal" && <JournalPanel refreshKey={refreshKey} />}
-        {tab === "settings" && <SettingsPanel cfg={cfg} refreshKey={refreshKey} />}
+        {tab === "settings" && <SettingsPanel cfg={cfg} refreshKey={refreshKey} onProfileChanged={refreshAll} />}
       </main>
     </div>
   );

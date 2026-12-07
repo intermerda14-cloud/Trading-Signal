@@ -202,7 +202,9 @@ def build_scenario(
 
     m5 = frames.get("M5") or df
     # CAUSAL: trigger hanya dari candle M5 yang sudah close.
-    m5_closed = m5[:-1] if len(m5) > 3 else m5
+    # Caller (MT5Connector.fetch_bars default include_forming=False) sudah drop forming bar.
+    # Jangan double-drop di sini; tetap aman untuk input historis (semua bar sudah close).
+    m5_closed = m5
     trigger = candle_signal(m5_closed)
     trigger_waktu = str(m5_closed[-1].get("time", "-")) if m5_closed else "-"
 
@@ -301,7 +303,7 @@ def build_scenario(
             "catatan": catatan_a,
         },
         "plan_b": {
-            "label": "Plan B - Breakout",
+            "label": "Plan B - Breakout (Rencana, tidak aktif)",
             "order": order_b,
             "entry": break_entry,
             "sl": break_sl,
@@ -314,6 +316,9 @@ def build_scenario(
             "spread_tier": metrik_b["spread_tier"],
             "note": break_note,
             "catatan": catatan_b,
+            "validated": False,
+            "executable": False,
+            "rencana": True,
         },
         "plan_c": {"label": "Plan C - Warning", "order": "NO TRADE", "pesan": warning, "penjelasan": alasan},
         "warning": warning,

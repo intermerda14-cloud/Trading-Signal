@@ -1,6 +1,21 @@
 // Display-only API client. No signal/risk logic lives in the frontend.
 const API = "/api/v1";
 
+let _apiKey: string | null = null;
+async function apiKey(): Promise<string> {
+  if (_apiKey) return _apiKey;
+  try {
+    const res = await fetch(`${API}/auth/token`, { cache: "no-store" });
+    if (res.ok) {
+      const j = await res.json();
+      _apiKey = String(j?.api_key || "");
+    }
+  } catch {
+    _apiKey = "";
+  }
+  return _apiKey || "";
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -14,18 +29,25 @@ export async function getJSON<T>(path: string): Promise<T> {
 }
 
 export async function postJSON<T>(path: string, body?: unknown): Promise<T> {
+  const key = await apiKey();
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (key) headers["X-API-Key"] = key;
   const res = await fetch(`${API}${path}`, {
     method: "POST",
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return handle<T>(res);
 }
 
 export async function patchJSON<T>(path: string, body: unknown): Promise<T> {
+  const key = await apiKey();
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (key) headers["X-API-Key"] = key;
   const res = await fetch(`${API}${path}`, {
     method: "PATCH",
-    headers: { "content-type": "application/json" },
+    headers,
     body: JSON.stringify(body),
   });
   return handle<T>(res);
@@ -43,16 +65,16 @@ export function qs(params: Record<string, string | number | boolean | undefined>
 // ---- types (only what the UI renders) ----
 export type Health = { status: string; version: string; mt5_connected: boolean | null; mode: string };
 export type Flag = { key: string; enabled: boolean; locked: boolean; description: string };
+export type Profile = { key: string; label: string; kind: string; config_path?: string; config_exists?: boolean; active?: boolean };
 export type Config = {
-  mt5: { server: string; symbol: string; mode: string; terminal_path: string; password: string };
-  risk: {
-    risk_per_trade_pct: number;
-    max_daily_loss_pct: number;
-    max_weekly_loss_pct: number;
-    max_open_positions: number;
-    max_effective_risk_pct: number;
-  };
-  app: { mode: string; timezone_display: string };
+  mt5: { server?: string; login?: number | string; symbol?: string; mode?: string; terminal_path?: string; password?: string };
+  risk: { risk_per_trade_pct?: number; max_daily_loss_pct?: number; max_weekly_loss_pct?: number; max_open_positions?: number; max_effective_risk_pct?: number };
+  app: { timezone_display?: string; mode?: string; profile?: string };
+  profile?: string;
+  profile_label?: string;
+  active_profile?: string;
+  profiles?: Profile[];
+  db_path?: string;
 };
 export type Account = {
   connected: boolean | null;
@@ -74,6 +96,10 @@ export type SymbolInfo = {
   volume_step: number;
   spread: number;
   currency_profit: string | null;
+  bid?: number | null;
+  ask?: number | null;
+  last?: number | null;
+  tick_time?: number | null;
 };
 export type Bar = {
   time: number;
@@ -147,8 +173,49 @@ export type RiskState = {
   mode: string;
   session?: { name: string; blocked: boolean; reason: string };
 };
-export type NewsEvent = { title: string; currency: string; impact: string; time_utc: string };
-export type NewsUpcoming = { enabled: boolean; events: NewsEvent[] };
+export type NewsEvent = {
+  title: string;
+  currency: string;
+  impact: string;
+  time_utc: string;
+  minutes_until?: number;
+  forecast?: string | null;
+  previous?: string | null;
+  actual?: string | null;
+  source?: string;
+  xauusd_relevant?: boolean;
+  xauusd_tag?: string | null;
+  time_local_jakarta?: string;
+  analysis?: { bias_rule: string; note: string; risk: string; do_not_trade_window_min: number };
+};
+export type NewsLane = { lane?: string; daily_blocked?: boolean; reason?: string; minutes_until?: number | null; active_event?: NewsEvent | null };
+export type NewsDecision = {
+  decision: string;
+  planned_direction?: string;
+  pre_release_lean?: string;
+  pre_release_reason?: string;
+  fundamental_bias?: string;
+  fundamental_reason?: string;
+  safe_to_trade?: boolean;
+  lane?: NewsLane;
+  lane_state?: NewsLane;
+  daily_blocked?: boolean;
+  gate_reasons?: string[];
+  flag_gates?: Record<string, boolean>;
+  event?: NewsEvent | null;
+  checklist?: Record<string, boolean>;
+  disclaimer?: string;
+};
+export type NewsUpcoming = {
+  enabled: boolean;
+  events: NewsEvent[];
+  source?: string | null;
+  last_refresh_utc?: string | null;
+  error?: string | null;
+  active_warning?: { warning?: string; title?: string; minutes_until?: number; xauusd_tag?: string } | null;
+  lane?: NewsLane;
+  pre_news_decision?: NewsDecision;
+};
 
 export type LiquidityZone = {
   side: "above" | "below";
@@ -210,6 +277,7 @@ export type JournalSignal = {
   tp1: number | null;
   rr_net: number | null;
   spread_tier: string | null;
+  reason_json?: string | null;
   status: string;
   mode: string;
 };

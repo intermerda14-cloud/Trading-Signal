@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Request
 
 from app.config import load_settings
 from app.services.telegram_bot import process_incoming_commands
@@ -12,10 +12,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _settings(request: Request):
+    return getattr(request.app.state, "settings", load_settings())
+
+
 @router.post("/telegram/poll")
-def telegram_poll(background_tasks: BackgroundTasks):
+def telegram_poll(request: Request, background_tasks: BackgroundTasks):
     """Manual trigger untuk poll Telegram updates + process command. Nanti diganti scheduler loop otomatis."""
-    s = load_settings()
+    s = _settings(request)
     background_tasks.add_task(process_incoming_commands, s)
     return {"status": "polling queued"}
 

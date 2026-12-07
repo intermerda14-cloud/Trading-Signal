@@ -35,7 +35,6 @@ function PlanCard({ title, plan, active }: { title: string; plan: Snapshot["scen
 export default function SignalsPanel({ refreshKey }: { refreshKey: number }) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [assess, setAssess] = useState<RiskAssess | null>(null);
-  const [balance, setBalance] = useState("3000");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -59,7 +58,7 @@ export default function SignalsPanel({ refreshKey }: { refreshKey: number }) {
     setErr(null);
     setLoading(true);
     try {
-      const res = await postJSON<RiskAssess>(`/risk/assess${qs({ balance: Number(balance) || 3000 })}`);
+      const res = await postJSON<RiskAssess>(`/risk/assess`);
       setAssess(res);
     } catch (e) {
       setErr(String((e as Error).message));
@@ -72,7 +71,7 @@ export default function SignalsPanel({ refreshKey }: { refreshKey: number }) {
     setErr(null);
     setLoading(true);
     try {
-      const res = await postJSON<RiskAssess>(`/shadow/run-once${qs({ balance: Number(balance) || 3000 })}`);
+      const res = await postJSON<RiskAssess>(`/shadow/run-once`);
       setAssess(res);
     } catch (e) {
       setErr(String((e as Error).message));
@@ -128,8 +127,7 @@ export default function SignalsPanel({ refreshKey }: { refreshKey: number }) {
       <section className="card" style={{ marginTop: 16 }}>
         <h2>Risk Assess (shadow, tanpa eksekusi)</h2>
         <div className="row">
-          <label className="small muted">Balance</label>
-          <input value={balance} onChange={(e) => setBalance(e.target.value)} style={{ width: 120 }} inputMode="decimal" />
+          <span className="small muted">Balance: dari MT5 account_info (tanpa input manual)</span>
           <button className="btn primary" onClick={() => void runAssess()} disabled={loading}>Assess</button>
           <button className="btn" onClick={() => void runShadow()} disabled={loading}>Catat shadow ke jurnal</button>
         </div>

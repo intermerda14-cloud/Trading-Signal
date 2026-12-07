@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict
 
 
@@ -21,16 +22,48 @@ DEFAULT_FLAGS: Dict[str, Flag] = {
     "telegram_bot": Flag("telegram_bot", False, "Bot Telegram"),
     "dashboard": Flag("dashboard", True, "Dashboard Windows"),
     "llm_layer": Flag("llm_layer", False, "Lapisan LLM (opsional, OFF default)"),
-    "news_calendar": Flag("news_calendar", False, "Kalender/news (info saja)"),
-    "ota_update": Flag("ota_update", False, "OTA update"),
+    "news_calendar": Flag("news_calendar", True, "Kalender/news real + lane PRE/NO_TRADE/AFTER + blok daily (aktif otomatis oleh engine; flag ini master ON/OFF)"),
+    "news_preposition": Flag("news_preposition", False, "[Rencana/eksperimen] Pre-news plan. MANUAL toggle; belum di-wire ke order. Pakai news_calendar untuk deteksi."),
+    "pre_news_trade": Flag("pre_news_trade", False, "[Rencana] Pre-news trade lane. MANUAL toggle; belum di-wire ke order (butuh confirm+risk gate)."),
+    "safe_pre_news": Flag("safe_pre_news", False, "[Rencana] Safe pre-news pending stop. MANUAL toggle; belum di-wire ke order (confirm+risk gate)."),
+    "after_news_trade": Flag("after_news_trade", False, "[Rencana] After-news trade lane. MANUAL toggle; belum di-wire ke order (tunggu actual+spread normal+konfirmasi)."),
+    "ota_update": Flag("ota_update", False, "[Rencana] OTA update. MANUAL toggle; modul update belum dipasang (tidak auto-update)."),
     "health_monitor": Flag("health_monitor", True, "Health monitor"),
-    "auto_execution": Flag("auto_execution", False, "Auto-eksekusi (demo dulu)"),
+    "auto_execution": Flag("auto_execution", True, "Auto-eksekusi (demo dulu; default ON untuk Fase 5)"),
 }
 
 
 class FeatureFlagRegistry:
     def __init__(self) -> None:
         self._flags: Dict[str, Flag] = {k: Flag(**vars(v)) for k, v in DEFAULT_FLAGS.items()}
+        self._path = Path(__file__).resolve().parents[2] / 'data' / 'feature_flags.json'
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            if self._path.exists():
+                import json
+                data = json.loads(self._path.read_text(encoding='utf-8')) or {}
+                for k, v in (data.items() if isinstance(data, dict) else []):
+                    if k in self._flags and isinstance(v, bool):
+                        self._flags[k].enabled = v
+            # re-apply invariants
+            if self._flags['auto_execution'].enabled:
+                self._flags['risk_manager'].enabled = True
+                self._flags['risk_manager'].locked = True
+            else:
+                self._flags['risk_manager'].locked = False
+                # risk_manager default stays enabled unless explicitly set false by saved state; respect saved state
+        except Exception:
+            pass
+
+    def _save(self) -> None:
+        try:
+            import json
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps({k: f.enabled for k, f in self._flags.items()}, ensure_ascii=False, indent=2), encoding='utf-8')
+        except Exception:
+            pass
 
     def list(self) -> list[dict]:
         return [vars(f) for f in self._flags.values()]
@@ -56,6 +89,7 @@ class FeatureFlagRegistry:
         # enforce locked invariant
         if f.locked and not f.enabled:
             f.enabled = True
+        self._save()
         return f
 
 

@@ -41,10 +41,11 @@ def test_causal_trigger_uses_closed_m5_only():
     t = m5[-1]['time']
     m5[-1] = _bar(t, 2099.0, 2102.0, 2098.8, 2101.8)
 
-    s = v1_engine.build_scenario('XAUUSD', {'M15':m15,'M5':m5,'H1':h1,'H4':h4}, spread=0.0775)
-    # trigger must NOT be bullish engulfing because forming bar is ignored
+    # caller contract: pass CLOSED bars only (connector drops forming). Last m5 bar is forming -> exclude it.
+    s = v1_engine.build_scenario('XAUUSD', {'M15':m15,'M5':m5[:-1],'H1':h1,'H4':h4}, spread=0.0775)
+    # trigger must NOT be bullish engulfing because forming bar was not passed
     assert s['trigger'] != 'Engulfing Bullish'
-    # and trigger_time must be the closed bar time, not forming
+    # and trigger_time must be the last closed bar time
     assert str(s['trigger_waktu']) == str(m5[-2]['time'])
 
 

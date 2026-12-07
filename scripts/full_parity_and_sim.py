@@ -21,7 +21,10 @@ p = Path(r"D:/raipi/TF/pa_mtf/data/xauusd_m1_clean_mt5.parquet")
 df = pd.read_parquet(p)
 df["time_utc"] = pd.to_datetime(df["time_utc"], utc=True)
 df = df.set_index("time_utc").sort_index()
-df = df[["open","high","low","close"]].loc["2018-01-01":"2026-12-02"]
+START = sys.argv[1] if len(sys.argv) > 1 else "2018-01-01"
+END = sys.argv[2] if len(sys.argv) > 2 else "2026-12-02"
+df = df[["open","high","low","close"]].loc[START:END]
+log("window", START, END)
 agg = {"open":"first","high":"max","low":"min","close":"last"}
 frames = {tf: df.resample(rule).agg(agg).dropna() for tf,rule in [("M15","15min"),("M5","5min"),("H1","1h"),("H4","4h")]}
 log("bars", {k:len(v) for k,v in frames.items()})
@@ -59,7 +62,7 @@ log(f"count ref={len(A)} our={len(B)} mismatches={len(mism)}")
 for m in mism[:10]:
     log("MISMATCH", m)
 if len(A)==len(B) and not mism:
-    log("PARITY: PASS (full 2018-2026)")
+    log(f"PARITY: PASS ({START}..{END})")
 else:
     log("PARITY: FAIL")
 
@@ -84,5 +87,6 @@ for risk in [0.20,0.25,0.5]:
         log(json.dumps({"year":yr,"trades":len(by[yr]),"wins":wins,"loss":loss,"netR":round(sumr,2),"start":3000.0,"end":round(eq,2),"pnl":round(pnl,2),"ret_pct":round((eq/3000-1)*100,2),"maxDD_pct":round(maxdd,2)}))
     log("TOTAL_PNL "+str(round(tot_pnl,2)))
 
-Path(ROOT/"docs/full_parity_and_sim.txt").write_text("\n".join(out_lines), encoding="utf-8")
-log("wrote docs/full_parity_and_sim.txt")
+OUT = ROOT/("docs/full_parity_and_sim.txt" if START == "2018-01-01" and END == "2026-12-02" else f"docs/parity_{START}_{END}.txt")
+OUT.write_text("\n".join(out_lines), encoding="utf-8")
+log("wrote", OUT)

@@ -1,0 +1,10 @@
+# Copy to config/telegram.yaml (local, gitignored)
+enabled: true
+bot_token: ""
+# chat ids allowed to RECEIVE notifications (groups/channels)
+group_chat_ids:
+  - -1005973313793
+# user ids allowed to run control commands (/killswitch /pause /resume)
+admin_user_ids: []
+# optional: users allowed to /ask (read-only). empty => admins only
+ask_user_ids: []

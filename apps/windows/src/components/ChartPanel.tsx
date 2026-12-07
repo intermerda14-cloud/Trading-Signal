@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bar, Liquidity, Snapshot, getJSON, qs } from "@/lib/api";
+import { Bar, Liquidity, Snapshot, SymbolInfo, getJSON, qs } from "@/lib/api";
 import { num, utc } from "@/lib/format";
 import CandleChart, { Level, Zone } from "@/components/CandleChart";
 
-const TIMEFRAMES = ["M5", "M15", "M30", "H1", "H4", "D1"];
-const TF_SEC: Record<string, number> = { M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400 };
+const TIMEFRAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1"];
+const TF_SEC: Record<string, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400 };
 
 function fmtCountdown(sec: number): string {
   if (sec < 0) sec = 0;
@@ -54,6 +54,7 @@ export default function ChartPanel({ refreshKey }: { refreshKey: number }) {
   const [bars, setBars] = useState<Bar[]>([]);
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [liq, setLiq] = useState<Liquidity | null>(null);
+  const [tick, setTick] = useState<SymbolInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
@@ -69,15 +70,17 @@ export default function ChartPanel({ refreshKey }: { refreshKey: number }) {
     setLoading(true);
     setErr(null);
     setLiq(null);
-    const [b, s, l] = await Promise.allSettled([
+    const [b, s, l, t] = await Promise.allSettled([
       getJSON<{ bars: Bar[]; count: number }>(`/mt5/bars${qs({ timeframe: tf, n })}`),
       getJSON<Snapshot>("/strategy/v1/snapshot"),
       getJSON<Liquidity>(`/market/liquidity${qs({ timeframe: tf, n })}`),
+      getJSON<SymbolInfo>("/mt5/symbol"),
     ]);
     if (b.status === "fulfilled") setBars(b.value.bars ?? []);
     else setBars([]);
     if (s.status === "fulfilled") setSnap(s.value);
     setLiq(l.status === "fulfilled" ? l.value : null);
+    if (t.status === "fulfilled") setTick(t.value);
     if (b.status === "rejected") setErr(String((b.reason as Error)?.message ?? b.reason));
     setLoading(false);
   }, [tf, n]);
@@ -87,11 +90,12 @@ export default function ChartPanel({ refreshKey }: { refreshKey: number }) {
   }, [load, refreshKey]);
 
   useEffect(() => {
+    const ms = tf === "M1" ? 5000 : 15000;
     const t = setInterval(() => {
       void load();
-    }, 30000);
+    }, ms);
     return () => clearInterval(t);
-  }, [load]);
+  }, [load, tf]);
 
   const last = bars.length ? bars[bars.length - 1] : null;
   const snapZones = overlaysFromSnapshot(snap);
@@ -110,7 +114,11 @@ export default function ChartPanel({ refreshKey }: { refreshKey: number }) {
       {err && <div className="err">Gagal ambil bar: {err}</div>}
       <section className="card">
         <div className="hd">
-          <span>Chart - {snap?.scenario?.symbol ?? "XAUUSD"} / {tf}</span>
+          <div className="row" style={{ gap: 10, alignItems: "baseline" }}>
+            <span>Chart - {snap?.scenario?.symbol ?? tick?.name ?? "XAUUSD"} / {tf}</span>
+            <b className="mono">{tick?.bid ? num(tick.bid, 2) : last ? num(last.close, 2) : "-"}</b>
+            {tick?.bid && tick?.ask ? <span className="small muted">bid {num(tick.bid, 2)} / ask {num(tick.ask, 2)}</span> : null}
+          </div>
           <div className="row">
             {TIMEFRAMES.map((t) => (
               <button key={t} className={`btn small ${t === tf ? "primary" : ""}`} onClick={() => setTf(t)}>

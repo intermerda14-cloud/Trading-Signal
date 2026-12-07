@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from app.config import load_settings
+from app.config import get_active_profile, list_profiles, load_settings, profile_db_path, set_active_profile
 from app.db import get_conn
 from app.feature_flags import registry
 from app.schemas import FlagOut, FlagSetIn, HealthResponse
@@ -26,6 +26,20 @@ def _settings(request: Request):
     return getattr(request.app.state, "settings", load_settings())
 
 
+def _balance_from_mt5(s) -> float:
+    """Balance only from MT5 account_info. No fallback."""
+    acc = MT5Connector(s.mt5).account_safe() or {}
+    bal = float(acc.get("balance") or 0)
+    return bal if bal > 0 else 0.0
+
+
+def _require_balance(s) -> float:
+    bal = _balance_from_mt5(s)
+    if bal <= 0:
+        raise HTTPException(status_code=400, detail="saldo tidak tersedia (MT5 account_info)")
+    return bal
+
+
 @router.get("/health", response_model=HealthResponse)
 def health(request: Request):
     s = _settings(request)
@@ -33,17 +47,49 @@ def health(request: Request):
     if registry.get("mt5_connector").enabled:
         c = MT5Connector(s.mt5)
         try:
-            mt5_connected = c.ping()
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+                mt5_connected = ex.submit(c.ping).result(timeout=8)
         except Exception:
             mt5_connected = False
     return HealthResponse(status="ok", version="0.1.0", mt5_connected=mt5_connected, mode=s.app.mode)
+
+
+@router.get("/auth/token")
+def auth_token(request: Request):
+    # local-only helper so UI can send X-API-Key for non-GET; key file is gitignored
+    return {"api_key": getattr(request.app.state, "api_key", "")}
 
 
 @router.get("/config")
 def get_config(request: Request) -> dict[str, Any]:
     # NEVER return password/login secrets in clear form
     s = _settings(request)
-    return s.redacted()
+    out = s.redacted()
+    out["active_profile"] = get_active_profile()
+    out["profiles"] = list_profiles()
+    out["db_path"] = str(profile_db_path())
+    return out
+
+
+@router.get("/profiles")
+def get_profiles() -> dict[str, Any]:
+    return {"active": get_active_profile(), "profiles": list_profiles(), "db_path": str(profile_db_path())}
+
+
+@router.post("/profiles/activate")
+def activate_profile(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    profile = str((body or {}).get("profile") or "")
+    if profile not in {p["key"] for p in list_profiles()}:
+        raise HTTPException(status_code=400, detail=f"profile tidak dikenal: {profile}")
+    set_active_profile(profile)
+    settings = load_settings(profile=profile)
+    request.app.state.settings = settings
+    conn = get_conn()
+    from app.db import migrate
+    migrate(conn)
+    conn.close()
+    return {"active": profile, "settings": settings.redacted(), "db_path": str(profile_db_path(profile)), "restart_required": False}
 
 
 @router.get("/flags", response_model=list[FlagOut])
@@ -280,18 +326,122 @@ def risk_status(request: Request):
     }
 
 
+
+
+@router.post("/llm/ask")
+def llm_ask(request: Request, question: str = "Ringkas kondisi market sekarang"):
+    s = _settings(request)
+    from app.services.llm_service import ask_llm, _safe_snapshot
+    snap = v1_snapshot(s)
+    from app.services.news_service import pre_news_decision
+    news = pre_news_decision() if registry.get("news_calendar").enabled else {"enabled": False}
+    ctx = {"snapshot": _safe_snapshot(snap), "news_decision": {"decision": news.get("decision"), "lane": (news.get("lane") or {}).get("lane") if isinstance(news.get("lane"), dict) else news.get("lane"), "daily_blocked": news.get("daily_blocked"), "gate_reasons": news.get("gate_reasons")}, "profile": s.profile, "mode": s.app.mode}
+    return ask_llm(question, s, ctx)
 @router.get("/news/upcoming")
-def news_upcoming(limit: int = 5):
-    from app.services.news_service import upcoming
-    return {"enabled": registry.get("news_calendar").enabled, "events": upcoming(limit=limit)}
+def news_upcoming(limit: int = 10, impact: str | None = None, currency: str | None = None, xauusd_only: bool = False):
+    from app.services.news_service import upcoming, status_snapshot
+    snap = status_snapshot()
+    events = upcoming(limit=limit, impact=impact, currency=currency, xauusd_only=xauusd_only)
+    return {
+        "enabled": registry.get("news_calendar").enabled,
+        "events": events,
+        "source": snap.get("source"),
+        "last_refresh_utc": snap.get("last_refresh_utc"),
+        "error": snap.get("error"),
+        "active_warning": snap.get("active_warning"),
+    }
+
+
+@router.get("/news/status")
+def news_status():
+    from app.services.news_service import status_snapshot, news_lane_state
+    snap = status_snapshot()
+    snap["enabled"] = registry.get("news_calendar").enabled
+    try:
+        snap["lane"] = news_lane_state()
+    except Exception:
+        pass
+    snap["preposition_enabled"] = registry.get("news_preposition").enabled
+    snap["pre_news_trade_enabled"] = registry.get("pre_news_trade").enabled
+    snap["safe_pre_news_enabled"] = registry.get("safe_pre_news").enabled
+    snap["after_news_trade_enabled"] = registry.get("after_news_trade").enabled
+    return snap
+
+
+@router.get("/news/analysis")
+def news_analysis(limit: int = 5):
+    from app.services.news_service import pre_news_analysis, active_xauusd_news_warning
+    return {
+        "enabled": registry.get("news_calendar").enabled,
+        "active_warning": active_xauusd_news_warning(),
+        "items": pre_news_analysis(limit=limit),
+    }
+
+
+@router.get("/news/decision")
+def news_decision(symbol: str = "XAUUSD"):
+    """Rule-based pre-news decision (real schedule + headlines). Not a guarantee."""
+    from app.services.news_service import pre_news_decision, news_lane_state
+    out = pre_news_decision()
+    out["enabled"] = registry.get("news_calendar").enabled
+    out["preposition_enabled"] = registry.get("news_preposition").enabled
+    out["pre_news_trade_enabled"] = registry.get("pre_news_trade").enabled
+    out["safe_pre_news_enabled"] = registry.get("safe_pre_news").enabled
+    out["after_news_trade_enabled"] = registry.get("after_news_trade").enabled
+    try:
+        out["lane"] = news_lane_state()
+    except Exception:
+        pass
+    # technical context (real MT5 bars via strategy snapshot; no price guessing)
+    try:
+        settings = load_settings()
+        snap = v1_snapshot(settings)
+        out["technical"] = {
+            "symbol": settings.mt5.symbol,
+            "price": snap.get("price"),
+            "bias": snap.get("bias"),
+            "valid": snap.get("valid"),
+            "reasons": snap.get("reasons"),
+            "scores": snap.get("scores"),
+            "zone": snap.get("zone"),
+            "spread_tier": snap.get("spread_tier"),
+            "regime": (snap.get("debug") or {}).get("regime"),
+            "adx_h1": (snap.get("debug") or {}).get("adx_h1"),
+            "ema_slope_h1": (snap.get("debug") or {}).get("ema_slope_h1"),
+            "key_levels": snap.get("key_levels"),
+        }
+    except Exception as e:
+        out["technical_error"] = str(e)
+    return out
+
+
+@router.get("/news/context")
+def news_context(force: bool = False):
+    from app.services.news_service import market_context, _sentiment_score
+    ctx = market_context(force=force)
+    return {
+        "enabled": registry.get("news_calendar").enabled,
+        "sentiment": _sentiment_score([it.get("title","") for it in (ctx.get("items") or [])]),
+        **ctx,
+    }
+
+
+@router.post("/news/refresh")
+def news_refresh():
+    from app.services.news_service import refresh
+    out = refresh(force=True)
+    out["enabled"] = registry.get("news_calendar").enabled
+    return out
 
 
 @router.get("/risk/pnl")
-def risk_pnl(balance: float = 3000.0):
+def risk_pnl(request: Request):
     from app.services.risk_state import daily_loss_pct, weekly_loss_pct
+    s = _settings(request)
+    balance = _require_balance(s)
     daily = daily_loss_pct(balance)
     weekly = weekly_loss_pct(balance)
-    return {"balance": balance, "daily_loss_pct": daily, "weekly_loss_pct": weekly}
+    return {"balance": balance, "daily_loss_pct": daily, "weekly_loss_pct": weekly, "balance_source": "mt5_account_info"}
 
 
 @router.post("/risk/kill-switch/activate")
@@ -304,12 +454,57 @@ def risk_kill_deactivate():
     return {"kill_switch": ks_off(by="dashboard").to_dict()}
 
 
-@router.post("/risk/assess")
-def risk_assess(request: Request, balance: float = 3000.0):
-    """Assess latest v1 snapshot against risk rules (no execution). balance override for testing; production reads MT5."""
+@router.get("/mt5/positions")
+def mt5_positions(request: Request):
     s = _settings(request)
-    # loss today/week (from jurnal)
+    c = MT5Connector(s.mt5)
+    try:
+        return {"positions": c.positions_safe(s.mt5.symbol), "symbol": s.mt5.symbol, "profile": s.profile}
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"MT5 error: {type(e).__name__}")
+
+
+@router.get("/mt5/orders")
+def mt5_orders(request: Request):
+    s = _settings(request)
+    c = MT5Connector(s.mt5)
+    try:
+        return {"orders": c.orders_safe(s.mt5.symbol), "symbol": s.mt5.symbol, "profile": s.profile}
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"MT5 error: {type(e).__name__}")
+
+
+@router.post("/demo/execute")
+def demo_execute(request: Request, confirm: bool = False, dry_run: bool = False, magic: int = 260406):
+    """Fase 5 demo only. Places LIMIT order on demo account after risk gate + confirm. dry_run=true validates full path without sending order."""
+    s = _settings(request)
+    if not confirm and not dry_run:
+        raise HTTPException(status_code=400, detail="confirm=true wajib (eksekusi demo butuh konfirmasi eksplisit)")
+    if s.app.mode != "demo-exec":
+        raise HTTPException(status_code=409, detail=f"mode bukan demo-exec (mode={s.app.mode})")
+    if not registry.get("auto_execution").enabled and not dry_run:
+        raise HTTPException(status_code=409, detail="flag auto_execution OFF")
+    server = (s.mt5.server or "").lower()
+    if "live" in server and "demo" not in server and "trial" not in server:
+        if not dry_run:
+            raise HTTPException(status_code=409, detail="server LIVE terdeteksi; demo execution diblokir")
+
+    from app.services.execution_service import evaluate_and_maybe_execute
+    out = evaluate_and_maybe_execute(settings=s, source="api_demo_execute", dry_run=bool(dry_run), confirm=(True if not dry_run else bool(confirm)), magic=magic, auto=False)
+    if not out.get("ok") and out.get("reason") == "saldo tidak tersedia (MT5 account_info)":
+        raise HTTPException(status_code=400, detail=out["reason"])
+    if not out.get("ok") and out.get("reason") == "confirm_required":
+        raise HTTPException(status_code=400, detail="confirm=true wajib (eksekusi demo butuh konfirmasi eksplisit)")
+    return {"executed": bool(out.get("executed")), "dry_run": bool(dry_run), "order": out.get("order"), "risk": out.get("risk"), "profile": s.profile, "reason": out.get("reason"), "signal": out.get("signal")}
+
+
+@router.post("/risk/assess")
+def risk_assess(request: Request):
+    """Assess latest v1 snapshot against risk rules (no execution). Balance from MT5 account_info only."""
+    s = _settings(request)
     from app.services.risk_state import daily_loss_pct, weekly_loss_pct, open_positions_count
+    balance = _require_balance(s)
+    bal_source = "mt5_account_info"
     daily = daily_loss_pct(balance)
     weekly = weekly_loss_pct(balance)
     open_pos = open_positions_count()
@@ -337,16 +532,37 @@ def risk_assess(request: Request, balance: float = 3000.0):
             tick_value = si.get("trade_tick_value")  # USD per 1 lot per tick
     except Exception:
         pass
+    news_warning = None
+    news_event = None
+    if registry.get("news_calendar").enabled:
+        try:
+            from app.services.news_service import active_xauusd_news_warning
+            ev = active_xauusd_news_warning()
+            if ev:
+                news_warning = ev.get("warning") or "high impact USD news window"
+                news_event = {k: ev.get(k) for k in ("title","currency","impact","time_utc","minutes_until","xauusd_tag","forecast","previous","actual","source")}
+        except Exception:
+            news_warning = None
+
     d = assess_signal(signal, s, balance=balance, open_positions=open_pos, daily_loss_pct=daily, weekly_loss_pct=weekly, spread_ok=spread_ok, kill_switch_active=ks_get().active, session_blocked_reason=block_reason if blocked else "", contract_size=contract_size, lot_step=lot_step, min_lot=min_lot, tick_value=tick_value)
-    out = {"allowed": d.allowed, "reason": d.reason, "lot": d.lot, "effective_risk_pct": d.effective_risk_pct, "details": d.details, "signal": signal, "spread_tier": a.get("spread_tier"), "session_blocked": blocked, "session_reason": block_reason, "daily_loss_pct": daily, "weekly_loss_pct": weekly, "open_positions": open_pos}
+    if news_warning and d.allowed:
+        d.allowed = False
+        d.reason = f"blocked: {news_warning}"
+    out = {"allowed": d.allowed, "reason": d.reason, "lot": d.lot, "effective_risk_pct": d.effective_risk_pct, "details": d.details, "signal": signal, "spread_tier": a.get("spread_tier"), "session_blocked": blocked, "session_reason": block_reason, "daily_loss_pct": daily, "weekly_loss_pct": weekly, "open_positions": open_pos, "balance": balance, "balance_source": bal_source, "news_warning": news_warning, "news_event": news_event}
     try:
+        reason = {"signal_status": sc.get("signal_status"), "risk": out}
+        try:
+            bars = c.fetch_bars(s.mt5.symbol, "M15", 120)
+            reason["_bars_snapshot"] = [b for b in bars][-120:]
+        except Exception:
+            pass
         record_signal(
             ts_utc=str(sc.get("trigger_waktu")),
             symbol=s.mt5.symbol, strategy="v1_plan_a",
             direction="BUY_LIMIT" if sig.get("arah")=="LONG" else "SELL_LIMIT",
             entry=float(a.get("entry") or 0), sl=float(a.get("sl") or 0), tp1=float(a.get("tp1") or 0),
             rr_net=a.get("rr_net"), spread_tier=a.get("spread_tier"),
-            reason={"signal_status": sc.get("signal_status"), "risk": out},
+            reason=reason,
             status="shadow_assessed",
             mode=s.app.mode,
         )
@@ -359,14 +575,59 @@ def risk_assess(request: Request, balance: float = 3000.0):
 
 
 @router.post("/shadow/run-once")
-def shadow_run_once(request: Request, balance: float = 3000.0):
+def shadow_run_once(request: Request):
     """Read-only: snapshot + risk assess + journal record. NO execution."""
     s = _settings(request)
-    if registry.get("auto_execution").enabled:
-        # hard safety: this endpoint never executes
-        pass
-    result = risk_assess(request, balance=balance)
+    result = risk_assess(request)
     result["mode"] = s.app.mode
+    result["profile"] = s.profile
     result["executed"] = False
     result["ts_utc"] = datetime.now(timezone.utc).isoformat()
     return result
+
+
+@router.post('/journal/reconcile')
+def journal_reconcile(request: Request, days: int = 14):
+    s = _settings(request)
+    from app.services.journal_service import reconcile_from_mt5_history
+    c = MT5Connector(s.mt5)
+    return reconcile_from_mt5_history(c, s.mt5.symbol, days=days)
+
+@router.get('/ota/status')
+def ota_status():
+    # OTA not wired yet; return explicit state (no fake update)
+    enabled = bool(registry.get("ota_update").enabled)
+    return {"enabled": enabled, "available": False, "reason": "OTA module belum diaktifkan; cek manual update dulu. (no auto-download)", "current": "local-workspace", "update": None}
+
+@router.post('/ota/check')
+def ota_check():
+    enabled = bool(registry.get("ota_update").enabled)
+    if not enabled:
+        return {"enabled": False, "available": False, "reason": "flag ota_update OFF"}
+    # safe stub: do not fetch/apply code automatically
+    return {"enabled": True, "available": False, "reason": "OTA check stub: auto-update belum dipasang. Gunakan git pull manual setelah review.", "current": "local-workspace"}
+
+@router.post('/news/execute_plan')
+def news_execute_plan(request: Request, confirm: bool = False, dry_run: bool = False, magic: int = 260406):
+    # Manual/gated only. Never auto-live. Uses demo execution guard + news flags.
+    s = _settings(request)
+    if not confirm and not dry_run:
+        raise HTTPException(status_code=400, detail='confirm=true wajib (atau dry_run=true)')
+    from app.services.news_service import pre_news_decision, news_lane_state
+    dec = pre_news_decision()
+    lane = news_lane_state()
+    allowed_decisions = set()
+    if registry.get('pre_news_trade').enabled or registry.get('safe_pre_news').enabled:
+        allowed_decisions.add('PRE_NEWS_PLAN_READY')
+    if registry.get('after_news_trade').enabled:
+        allowed_decisions.update({'AFTER_NEWS_BUY_READY','AFTER_NEWS_SELL_READY'})
+    if dec.get('decision') not in allowed_decisions:
+        return {"executed": False, "dry_run": bool(dry_run), "reason": "news plan tidak siap/flag OFF", "decision": dec.get('decision'), "lane": lane}
+    # route to demo execute path by forcing normal risk+execution; caller must be demo-exec mode.
+    return demo_execute(request, confirm=(True if not dry_run else False), dry_run=dry_run, magic=magic)
+
+
+@router.post('/maintenance/cleanup')
+def maintenance_cleanup(snapshot_days: int = 14, alert_days: int = 30, log_days: int = 14):
+    from app.services.maintenance_service import cleanup_stale_data
+    return cleanup_stale_data(snapshot_days=snapshot_days, alert_days=alert_days, log_days=log_days)

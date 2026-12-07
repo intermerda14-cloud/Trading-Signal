@@ -13,6 +13,7 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .venv/
+.venv*/
 venv/
 
 # Node/Next
@@ -33,3 +34,18 @@ docs/full_parity_run.err
 # OS
 .DS_Store
 Thumbs.db
+
+config/llm.yaml
+config/llm*.local.yaml
+config/*omniroute*.yaml
+
+# local artifacts
+audit_out/
+config/api_key.txt
+
+# runtime state/artifacts (never commit)
+data/*.json
+data/reason_snapshots/
+data/_tmp_test*/
+*.tsbuildinfo
+

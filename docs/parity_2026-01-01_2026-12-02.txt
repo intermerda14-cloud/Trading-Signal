@@ -1,0 +1,20 @@
+window 2026-01-01 2026-12-02
+bars {'M15': 21748, 'M5': 65235, 'H1': 5440, 'H4': 1470}
+running reference...
+REF {"total": 557, "menang": 97, "kalah": 460, "win_rate": 17.4, "net_r": 23.13, "profit_factor": 1.05, "avg_r": 0.042, "max_drawdown_r": 66.19, "hold_rata": 2.3}
+running our engine...
+OUR {"total": 557, "menang": 97, "kalah": 460, "win_rate": 17.4, "net_r": 23.13, "profit_factor": 1.05, "avg_r": 0.042, "max_drawdown_r": 66.19, "hold_rata": 2.3}
+count ref=557 our=557 mismatches=0
+PARITY: PASS (full 2018-2026)
+
+=== RESET EACH YEAR | start 3000 | risk 0.2% ===
+{"year": 2026, "trades": 557, "wins": 97, "loss": 460, "netR": 23.13, "start": 3000.0, "end": 3110.42, "pnl": 110.42, "ret_pct": 3.68, "maxDD_pct": 12.75}
+TOTAL_PNL 110.42
+
+=== RESET EACH YEAR | start 3000 | risk 0.25% ===
+{"year": 2026, "trades": 557, "wins": 97, "loss": 460, "netR": 23.13, "start": 3000.0, "end": 3128.95, "pnl": 128.95, "ret_pct": 4.3, "maxDD_pct": 15.78}
+TOTAL_PNL 128.95
+
+=== RESET EACH YEAR | start 3000 | risk 0.5% ===
+{"year": 2026, "trades": 557, "wins": 97, "loss": 460, "netR": 23.13, "start": 3000.0, "end": 3166.43, "pnl": 166.43, "ret_pct": 5.55, "maxDD_pct": 29.91}
+TOTAL_PNL 166.43

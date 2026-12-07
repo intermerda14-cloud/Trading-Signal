@@ -68,6 +68,7 @@ class V1Strategy:
                     "warning": scenario.get("warning"),
                     "zones": {"support": scenario.get("support"), "resistance": scenario.get("resistance")},
                     "plan": "A",
+                    "plan_b": {"validated": False, "executable": False, "rencana": True},
                 },
                 strategy=self.name,
             )

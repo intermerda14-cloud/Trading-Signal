@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Config, Flag, getJSON, patchJSON } from "@/lib/api";
+import { Config, Flag, Profile, getJSON, patchJSON, postJSON } from "@/lib/api";
 
 const LABELS: Record<string, string> = {
   mt5_connector: "Koneksi MT5",
@@ -12,16 +12,23 @@ const LABELS: Record<string, string> = {
   telegram_bot: "Kirim ke Telegram",
   dashboard: "Dashboard Windows",
   llm_layer: "LLM (opsional, info saja)",
-  news_calendar: "Kalender berita (info saja)",
-  ota_update: "OTA update",
+  news_calendar: "News calendar + lane (auto-detect)",
+  news_preposition: "[Rencana] Pre-news preposition (eksperimen)",
+  pre_news_trade: "Pre-news plan (analisa T-180..T-3)",
+  safe_pre_news: "Safe pre-news pending stop (manual confirm)",
+  after_news_trade: "After-news plan (tunggu actual+konfirmasi)",
+  ota_update: "[Rencana] OTA update (belum ada modul)",
   health_monitor: "Health monitor",
   auto_execution: "Auto-eksekusi (demo)",
 };
 
-export default function SettingsPanel({ cfg, refreshKey }: { cfg: Config | null; refreshKey: number }) {
+export default function SettingsPanel({ cfg, refreshKey, onProfileChanged }: { cfg: Config | null; refreshKey: number; onProfileChanged?: () => void }) {
   const [flags, setFlags] = useState<Flag[]>([]);
+  const [profiles, setProfiles] = useState<Profile[]>(cfg?.profiles ?? []);
+  const [activeProfile, setActiveProfile] = useState<string>(cfg?.active_profile ?? cfg?.profile ?? "");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
 
   const load = useCallback(async () => {
     setErr(null);
@@ -36,6 +43,11 @@ export default function SettingsPanel({ cfg, refreshKey }: { cfg: Config | null;
     void load();
   }, [load, refreshKey]);
 
+  useEffect(() => {
+    if (cfg?.profiles) setProfiles(cfg.profiles);
+    if (cfg?.active_profile || cfg?.profile) setActiveProfile(cfg.active_profile ?? cfg?.profile ?? "");
+  }, [cfg]);
+
   async function toggle(key: string, enabled: boolean) {
     setBusy(key);
     setErr(null);
@@ -49,14 +61,53 @@ export default function SettingsPanel({ cfg, refreshKey }: { cfg: Config | null;
     }
   }
 
+  async function activateProfile(profile: string) {
+    setProfileBusy(true);
+    setErr(null);
+    try {
+      const res = await postJSON<{active:string; profiles?:Profile[]}>("/profiles/activate", { profile });
+      setActiveProfile(res.active);
+      await load();
+      onProfileChanged?.();
+    } catch (e) {
+      setErr(String((e as Error).message));
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
   const flagMap = useMemo(() => new Map(flags.map((f) => [f.key, f])), [flags]);
-  const controlKeys = ["telegram_bot", "llm_layer", "news_calendar", "auto_execution", "mt5_connector", "health_monitor"];
+  const controlKeys = ["telegram_bot", "news_calendar", "pre_news_trade", "safe_pre_news", "after_news_trade", "news_preposition", "llm_layer", "auto_execution", "ota_update", "mt5_connector", "health_monitor"];
 
   return (
     <>
       {err && <div className="err">{err}</div>}
 
       <div className="grid">
+        <section className="card">
+          <div className="hd"><span>Akun / Profil MT5</span><span className="badge b-info">terpisah</span></div>
+          <div className="small muted" style={{ marginBottom: 10, lineHeight: 1.6 }}>
+            Pilih profil agar akun Vantage dan Exness tidak tercampur (config + DB jurnal terpisah per profil).
+          </div>
+          <div className="kv">
+            <span className="muted">Profil aktif</span>
+            <span>
+              <select value={activeProfile} disabled={profileBusy} onChange={(e) => void activateProfile(e.target.value)}>
+                {(profiles.length ? profiles : [{key: activeProfile || "vantage_live", label: cfg?.profile_label || "Vantage Live (shadow)", kind: "live"} as Profile]).map((p) => (
+                  <option key={p.key} value={p.key}>{p.label}{p.config_exists === false ? " (config belum ada)" : ""}</option>
+                ))}
+              </select>
+            </span>
+            <span className="muted">Server</span><span>{cfg?.mt5?.server ?? "-"}</span>
+            <span className="muted">Symbol</span><span>{cfg?.mt5?.symbol ?? "-"}</span>
+            <span className="muted">App mode</span><span>{cfg?.app?.mode ?? "-"}</span>
+            <span className="muted">DB</span><span className="small" style={{ textAlign: "right", wordBreak: "break-all" }}>{cfg?.db_path ?? "-"}</span>
+          </div>
+          <div className="small muted" style={{ marginTop: 10, lineHeight: 1.6 }}>
+            Ganti profil = ganti koneksi MT5 + ganti DB. Tidak ada eksekusi otomatis.
+          </div>
+        </section>
+
         <section className="card">
           <div className="hd"><span>Kontrol fitur</span><span className="small muted">feature flag</span></div>
           {controlKeys.map((key) => {
@@ -110,6 +161,9 @@ export default function SettingsPanel({ cfg, refreshKey }: { cfg: Config | null;
 
       <section className="card" style={{ marginTop: 16 }}>
         <div className="hd"><span>Semua feature flag</span><span className="small muted">{flags.length} flag</span></div>
+        <div className="small muted" style={{ marginBottom: 10, lineHeight: 1.6 }}>
+          Toggle = MANUAL (disimpan backend). Engine tidak auto-ON/OFF. Flag bertanda [Rencana] belum di-wire ke eksekusi; nyalakan hanya sebagai penanda. Deteksi/lane news aktif lewat <code>news_calendar</code>.
+        </div>
         <div className="scroll">
           <table>
             <thead>

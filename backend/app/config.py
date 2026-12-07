@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Literal
+import json
 import os
 
 import yaml
@@ -15,6 +16,7 @@ class MT5Config(BaseModel):
     mode: Literal["investor", "trading"] = "investor"
     terminal_path: str = ""
     symbol: str = "XAUUSD"
+    allow_live: bool = False  # hard default: live execution forbidden
 
 
 class RiskConfig(BaseModel):
@@ -28,31 +30,100 @@ class RiskConfig(BaseModel):
 class AppConfig(BaseModel):
     timezone_display: str = "Asia/Jakarta"
     mode: Literal["shadow", "signal", "demo-exec"] = "shadow"
+    profile: str = ""
 
 
 class Settings(BaseModel):
     mt5: MT5Config = Field(default_factory=MT5Config)
     risk: RiskConfig = Field(default_factory=RiskConfig)
     app: AppConfig = Field(default_factory=AppConfig)
+    profile: str = ""
+    profile_label: str = ""
+    config_path: str = ""
 
     def redacted(self) -> dict[str, Any]:
         d = self.model_dump()
         d["mt5"]["password"] = "***REDACTED***" if self.mt5.password else ""
-        # account number is identity data -> never exposed by API
         d["mt5"]["login"] = "***" if self.mt5.login else 0
         return d
 
 
-def _find_config_path() -> Path:
+ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = ROOT / "data"
+ACTIVE_PROFILE_FILE = DATA_DIR / "active_profile.json"
+
+PROFILES: dict[str, dict[str, str]] = {
+    "vantage_live": {
+        "label": "Vantage Live (shadow)",
+        "config": "config/mt5_login.yaml",
+        "kind": "live",
+    },
+    "exness_demo": {
+        "label": "Exness Demo",
+        "config": "config/mt5_login.demo_exness.yaml",
+        "kind": "demo",
+    },
+}
+
+
+def list_profiles() -> list[dict[str, Any]]:
+    active = get_active_profile()
+    out = []
+    for key, meta in PROFILES.items():
+        p = ROOT / meta["config"]
+        out.append({
+            "key": key,
+            "label": meta["label"],
+            "kind": meta["kind"],
+            "config_path": str(p),
+            "config_exists": p.exists(),
+            "active": key == active,
+        })
+    return out
+
+
+def get_active_profile() -> str:
+    env = os.getenv("ST_PROFILE")
+    if env and env in PROFILES:
+        return env
+    if ACTIVE_PROFILE_FILE.exists():
+        try:
+            data = json.loads(ACTIVE_PROFILE_FILE.read_text(encoding="utf-8"))
+            p = str((data or {}).get("profile") or "")
+            if p in PROFILES:
+                return p
+        except Exception:
+            pass
+    return "vantage_live"
+
+
+def set_active_profile(profile: str) -> str:
+    if profile not in PROFILES:
+        raise ValueError(f"profile tidak dikenal: {profile}")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    ACTIVE_PROFILE_FILE.write_text(json.dumps({"profile": profile}, ensure_ascii=False), encoding="utf-8")
+    return profile
+
+
+def profile_db_path(profile: str | None = None) -> Path:
+    p = profile or get_active_profile()
+    safe = "".join(ch for ch in p if ch.isalnum() or ch in ("-", "_")) or "default"
+    return DATA_DIR / f"signal_trader_{safe}.db"
+
+
+def _find_config_path(profile: str | None = None) -> Path:
     env = os.getenv("ST_CONFIG")
     if env:
         return Path(env)
-    here = Path(__file__).resolve()
-    # backend/app/config.py -> parents[2] == repo root
+    prof = profile or get_active_profile()
+    meta = PROFILES.get(prof)
+    if meta:
+        p = ROOT / meta["config"]
+        if p.exists():
+            return p
     candidates = [
-        here.parents[2] / "config" / "mt5_login.yaml",
+        ROOT / "config" / "mt5_login.yaml",
         Path.cwd() / "config" / "mt5_login.yaml",
-        here.parents[1] / "config" / "mt5_login.yaml",
     ]
     for p in candidates:
         if p.exists():
@@ -60,12 +131,22 @@ def _find_config_path() -> Path:
     return candidates[0]
 
 
-def load_settings(path: str | Path | None = None) -> Settings:
-    p = Path(path) if path else _find_config_path()
+def load_settings(path: str | Path | None = None, profile: str | None = None) -> Settings:
+    prof = profile or get_active_profile()
+    p = Path(path) if path else _find_config_path(prof)
     if not p.exists():
-        return Settings()
+        s = Settings()
+        s.profile = prof
+        s.profile_label = PROFILES.get(prof, {}).get("label", prof)
+        s.config_path = str(p)
+        s.app.profile = prof
+        return s
     data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    # tolerate flat/partial files
     if not isinstance(data, dict):
-        return Settings()
-    return Settings.model_validate(data)
+        data = {}
+    s = Settings.model_validate(data)
+    s.profile = prof
+    s.profile_label = PROFILES.get(prof, {}).get("label", prof)
+    s.config_path = str(p)
+    s.app.profile = prof
+    return s

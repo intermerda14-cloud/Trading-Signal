@@ -21,10 +21,27 @@ export function pct(v: unknown, digits = 2): string {
   return `${n > 0 ? "+" : ""}${n.toFixed(digits)}%`;
 }
 
-export function utc(epochSec: unknown): string {
-  const n = Number(epochSec);
+export function utc(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "-";
+  if (typeof value === "string") {
+    const s = value.trim();
+    if (!s) return "-";
+    // ISO timestamp
+    if (s.includes("T") || s.includes("-")) {
+      const d = new Date(s);
+      if (!Number.isNaN(d.getTime())) return d.toISOString().replace("T", " ").replace(".000Z", " UTC");
+    }
+    const n = Number(s);
+    if (Number.isFinite(n) && n > 0) {
+      const ms = n > 1e12 ? n : n * 1000;
+      return new Date(ms).toISOString().replace("T", " ").replace(".000Z", " UTC");
+    }
+    return "-";
+  }
+  const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return "-";
-  return new Date(n * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
+  const ms = n > 1e12 ? n : n * 1000;
+  return new Date(ms).toISOString().replace("T", " ").replace(".000Z", " UTC");
 }
 
 export function tierClass(tier?: string | null): string {
